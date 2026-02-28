@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dashboard de Ventas</title>
+
+<!-- Bootstrap -->
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<!-- PapaParse -->
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+
+<style>
+body { background-color: #f8f9fa; }
+.card { border-radius: 15px; }
+canvas { max-height: 300px; }
+</style>
+</head>
+
+<body class="p-4">
+
+<div class="container-fluid">
+    <h2 class="mb-4">📊 Dashboard de Ventas</h2>
+
+    <!-- Upload CSV -->
+    <div class="mb-3">
+        <input type="file" id="csvFile" class="form-control">
+    </div>
+
+    <!-- Indicadores -->
+    <div class="mb-3">
+        <span class="badge bg-primary" id="selectedMonth">Mes: Todos</span>
+        <span class="badge bg-success" id="selectedCategory">Categoría: Todas</span>
+        <button class="btn btn-danger btn-sm ms-3" onclick="resetFilters()">Reset</button>
+    </div>
+
+    <!-- Gráficas -->
+    <div class="row">
+        <div class="col-md-4">
+            <div class="card p-3">
+                <h5>Ventas por Mes</h5>
+                <canvas id="chartMonth"></canvas>
+            </div>
+        </div>
+
+        <div class="col-md-4">
+            <div class="card p-3">
+                <h5>Ventas por Categoría</h5>
+                <canvas id="chartCategory"></canvas>
+            </div>
+        </div>
+
+        <div class="col-md-4">
+            <div class="card p-3">
+                <h5>Ventas por Estado</h5>
+                <canvas id="chartState"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <!-- Tabla -->
+    <div class="mt-5">
+        <h4>📋 Datos</h4>
+        <input type="text" id="searchInput" class="form-control mb-2" placeholder="Buscar...">
+        <table class="table table-striped table-bordered">
+            <thead id="tableHead"></thead>
+            <tbody id="tableBody"></tbody>
+        </table>
+        <div class="d-flex justify-content-between">
+            <button class="btn btn-secondary btn-sm" onclick="prevPage()">Anterior</button>
+            <span id="pageInfo"></span>
+            <button class="btn btn-secondary btn-sm" onclick="nextPage()">Siguiente</button>
+        </div>
+    </div>
+</div>
+
+<script>
+
+let rawData = [];
+let filteredData = [];
+
+let selectedMonth = null;
+let selectedCategory = null;
+
+let chartMonth, chartCategory, chartState;
+
+let currentPage = 1;
+const rowsPerPage = 25;
+
+// Cargar CSV
+document.getElementById('csvFile').addEventListener('change', function(e) {
+    Papa.parse(e.target.files[0], {
+        header: true,
+        dynamicTyping: true,
+        complete: function(results) {
+            rawData = results.data;
+            filteredData = [...rawData];
+            init();
+        }
+    });
+});
+
+function init(){
+    renderCharts();
+    renderTable();
+}
+
+// =====================
+// PROCESAMIENTO
+// =====================
+
+function groupBy(data, key, sumField){
+    let result = {};
+    data.forEach(row => {
+        let k = row[key];
+        if(!k) return;
+        result[k] = (result[k] || 0) + Number(row[sumField] || 0);
+    });
+    return result;
+}
+
+function groupByMonth(data){
+    let result = {};
+    data.forEach(row => {
+        let date = new Date(row.order_date);
+        let month = date.toLocaleString('es-MX', { month: 'short', year: 'numeric' });
+        result[month] = (result[month] || 0) + Number(row.total_sales || 0);
+    });
+    return result;
+}
+
+// =====================
+// GRÁFICAS
+// =====================
+
+function renderCharts(){
+
+    renderMonthChart();
+    renderCategoryChart();
+    renderStateChart();
+}
+
+function renderMonthChart(){
+    let data = groupByMonth(rawData);
+
+    let labels = Object.keys(data);
+    let values = Object.values(data);
+
+    if(chartMonth) chartMonth.destroy();
+
+    chartMonth = new Chart(document.getElementById('chartMonth'), {
+        type: 'bar',
+        data: { labels, datasets: [{ label: 'Ventas', data: values }] },
+        options: {
+            onClick: (e, elements) => {
+                if(elements.length > 0){
+                    selectedMonth = labels[elements[0].index];
+                    document.getElementById('selectedMonth').innerText = "Mes: " + selectedMonth;
+                    applyFilters();
+                }
+            }
+        }
+    });
+}
+
+function renderCategoryChart(){
+    let data = groupBy(filteredData, 'category', 'total_sales');
+
+    let labels = Object.keys(data);
+    let values = Object.values(data);
+
+    if(chartCategory) chartCategory.destroy();
+
+    chartCategory = new Chart(document.getElementById('chartCategory'), {
+        type: 'pie',
+        data: { labels, datasets: [{ data: values }] },
+        options: {
+            onClick: (e, elements) => {
+                if(elements.length > 0){
+                    selectedCategory = labels[elements[0].index];
+                    document.getElementById('selectedCategory').innerText = "Categoría: " + selectedCategory;
+                    applyFilters();
+                }
+            }
+        }
+    });
+}
+
+function renderStateChart(){
+    let data = groupBy(filteredData, 'state', 'total_sales');
+
+    let labels = Object.keys(data);
+    let values = Object.values(data);
+
+    if(chartState) chartState.destroy();
+
+    chartState = new Chart(document.getElementById('chartState'), {
+        type: 'bar',
+        data: { labels, datasets: [{ label: 'Ventas', data: values }] }
+    });
+}
+
+// =====================
+// FILTROS
+// =====================
+
+function applyFilters(){
+
+    filteredData = rawData.filter(row => {
+
+        let matchMonth = true;
+        let matchCategory = true;
+
+        if(selectedMonth){
+            let date = new Date(row.order_date);
+            let month = date.toLocaleString('es-MX', { month: 'short', year: 'numeric' });
+            matchMonth = (month === selectedMonth);
+        }
+
+        if(selectedCategory){
+            matchCategory = (row.category === selectedCategory);
+        }
+
+        return matchMonth && matchCategory;
+    });
+
+    renderCategoryChart();
+    renderStateChart();
+    renderTable();
+}
+
+function resetFilters(){
+    selectedMonth = null;
+    selectedCategory = null;
+    filteredData = [...rawData];
+
+    document.getElementById('selectedMonth').innerText = "Mes: Todos";
+    document.getElementById('selectedCategory').innerText = "Categoría: Todas";
+
+    renderCharts();
+    renderTable();
+}
+
+// =====================
+// TABLA
+// =====================
+
+function renderTable(){
+
+    let search = document.getElementById('searchInput').value.toLowerCase();
+
+    let data = filteredData.filter(row =>
+        Object.values(row).join(" ").toLowerCase().includes(search)
+    );
+
+    let start = (currentPage - 1) * rowsPerPage;
+    let paginated = data.slice(start, start + rowsPerPage);
+
+    let headers = Object.keys(filteredData[0] || {});
+
+    document.getElementById('tableHead').innerHTML =
+        "<tr>" + headers.map(h => `<th>${h}</th>`).join("") + "</tr>";
+
+    document.getElementById('tableBody').innerHTML =
+        paginated.map(row =>
+            "<tr>" + headers.map(h => `<td>${row[h]}</td>`).join("") + "</tr>"
+        ).join("");
+
+    document.getElementById('pageInfo').innerText =
+        `Página ${currentPage} de ${Math.ceil(data.length / rowsPerPage)}`;
+}
+
+document.getElementById('searchInput').addEventListener('input', () => {
+    currentPage = 1;
+    renderTable();
+});
+
+function nextPage(){
+    currentPage++;
+    renderTable();
+}
+
+function prevPage(){
+    if(currentPage > 1){
+        currentPage--;
+        renderTable();
+    }
+}
+
+</script>
+
+</body>
+</html>
